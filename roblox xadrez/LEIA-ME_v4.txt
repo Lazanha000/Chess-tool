@@ -1,0 +1,24 @@
+XADREZ AO VIVO v4.0 — ATUALIZACAO DEFINITIVA ANTI-FALHAS
+
+O QUE FOI RESOLVIDO DEFINITIVAMENTE NA v4.0:
+1) Popups externos (WhatsApp em h2/h3) e barra lateral do Roblox (a8..a5):
+   - Detector de oclusao compara bordas/cantos de cada casa com a paleta aprendida.
+   - Casas cobertas por UI externa recebem peso ZERO no rastreador bayesiano.
+   - Pecas sob barra translucida (a8/a7) sao lidas via normalizacao local + HOG.
+
+2) Halo vermelho de xeque (e1) e pontos de lance legal (e4 / g3 / g4):
+   - Filtro espectral remove o anel vermelho do Rei antes da segmentacao.
+   - Pontos circulares centrais de baixo contraste sao suprimidos como casa vazia.
+
+3) Peca sendo arrastada / silhueta fantasma (g1 / g2):
+   - Gate anti-arraste detecta pecas cruzando bordas de casa ou semitransparentes
+     e descarta o frame em <5 ms sem contaminar o consenso.
+
+4) Brilho / HDR / Temas diferentes:
+   - Paleta clara/escura e descritor HOG 4x4x8 sao aprendidos dinamicamente.
+   - Seu modelos.npz, config.json, save.json e stockfish_caminho.txt continuam valendo.
+
+COMO INSTALAR:
+1. Extraia os arquivos deste ZIP na sua pasta "roblox xadrez" (substituindo os antigos).
+2. Mantenha seus arquivos config.json, modelos.npz, save.json e stockfish_caminho.txt.
+3. Abra o iniciar.bat normalmente.
