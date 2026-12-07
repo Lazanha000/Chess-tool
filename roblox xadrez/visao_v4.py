@@ -1,12 +1,4 @@
-"""visao_v4.py - Pipeline de Visao Computacional Resiliente v4.1 para Xadrez ao Vivo.
-
-Inclui:
-1. Localizacao automatica do tabuleiro dentro da janela capturada (achar_tabuleiro_v4);
-2. Aprendizado dinamico da paleta do tabuleiro (imune a HDR, brilho +12..+80 e temas);
-3. Deteccao de oclusao por casa (popups internos/externos);
-4. Supressao de anel vermelho de xeque e pontos de lance legal;
-5. Gate anti-arraste + classificador multifatorial HOG (4x4x8) + silhueta L2 + perfil vertical.
-"""
+"""visao_v4.py - Pipeline de Visao Computacional Resiliente v4.2 para Xadrez ao Vivo."""
 
 from __future__ import annotations
 import cv2
@@ -14,7 +6,6 @@ import numpy as np
 
 
 def _hog_32x32(patch32: np.ndarray) -> np.ndarray:
-    """Descritor HOG 4x4x8 (128 dims) invariante a brilho e escurecimento translucido."""
     f = patch32.astype(np.float32)
     gx = np.zeros_like(f)
     gy = np.zeros_like(f)
@@ -50,7 +41,6 @@ def _descritor_silhueta(mask32: np.ndarray, sigma: float = 1.2) -> np.ndarray:
 
 
 def preparar_modelos_v4(pac_mod: dict) -> dict:
-    """Converte o dicionario de modelos.npz (32x32 booleanos) para o pacote multifatorial v4."""
     tm_sil, tm_hog, ts_tam, tv_prof, tk_tipo = [], [], [], [], []
     for k, lista in pac_mod.items():
         tipo = k[1]
@@ -84,7 +74,6 @@ def _cantos_casa(im: np.ndarray):
 
 
 def aprender_paleta(img: np.ndarray):
-    """Aprende dinamicamente as cores BGR das casas claras e escuras pela paridade (r+c)%2."""
     h, w = img.shape[:2]
     ys = np.round(np.linspace(0, h, 9)).astype(int)
     xs = np.round(np.linspace(0, w, 9)).astype(int)
@@ -109,7 +98,6 @@ def aprender_paleta(img: np.ndarray):
 
 
 def tabuleiro_ok_v4(img: np.ndarray) -> bool:
-    """Verifica tabuleiro pela alternancia adaptativa de luminancia nos cantos."""
     h, w = img.shape[:2]
     if h < 100 or w < 100:
         return False
@@ -131,9 +119,6 @@ def tabuleiro_ok_v4(img: np.ndarray) -> bool:
 
 
 def achar_tabuleiro_v4(img_janela: np.ndarray):
-    """Localiza o quadrado exato (x, y, lado) do tabuleiro dentro de uma imagem de janela inteira,
-    usando periodicidade de gradientes (independe de cor fixa de tema ou HDR).
-    """
     h, w = img_janela.shape[:2]
     if h < 180 or w < 180:
         return None
@@ -174,7 +159,6 @@ def achar_tabuleiro_v4(img_janela: np.ndarray):
 
 
 def ler_casas_v4(img: np.ndarray, modelos_v4: dict, lim: float):
-    """Analisa as 64 casas com mascara de oclusao, limpeza de xeque e classificador HOG+silhueta."""
     h, w = img.shape[:2]
     ys = np.round(np.linspace(0, h, 9)).astype(int)
     xs = np.round(np.linspace(0, w, 9)).astype(int)
@@ -307,3 +291,23 @@ def ler_casas_v4(img: np.ndarray, modelos_v4: dict, lim: float):
             grade[r][c] = (str(modelos_v4["tipo"][idx]), bool(eh_branca), melhor_nota)
 
     return grade, ocluidas, xeques, transitorio, marcadas
+
+
+def fen_de_grade(casas, inv: bool = False) -> str:
+    g = [[""] * 8 for _ in range(8)]
+    for r in range(8):
+        for c in range(8):
+            if casas[r][c]:
+                t, branca, _ = casas[r][c]
+                g[7 - r if inv else r][7 - c if inv else c] = t.upper() if branca else t
+    fen = []
+    for lin in g:
+        s, vazio = "", 0
+        for x in lin:
+            if x:
+                s += (str(vazio) if vazio else "") + x
+                vazio = 0
+            else:
+                vazio += 1
+        fen.append(s + (str(vazio) if vazio else ""))
+    return "/".join(fen)

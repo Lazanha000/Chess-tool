@@ -1,10 +1,8 @@
-"""captura_janela.py - Captura isolada de janela Win32 (v4.1).
+"""captura_janela.py - Captura isolada de janela Win32 (v4.2).
 
 Usa PrintWindow(..., PW_RENDERFULLCONTENT=2) para capturar o buffer proprio
 da janela escolhida (ex: Roblox), mantendo a leitura em tempo real MESMO
 quando outras janelas (WhatsApp, navegador, painel, chat) ficam por cima dela.
-
-Zero dependencias extras alem de ctypes (nativo do Windows) + numpy.
 """
 
 from __future__ import annotations
@@ -26,6 +24,24 @@ if hasattr(ctypes, "windll"):
         _dwm = ctypes.windll.dwmapi
     except Exception:
         _dwm = None
+    _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _k32.OpenProcess.restype = wintypes.HANDLE
+    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _k32.CloseHandle.restype = wintypes.BOOL
+    _u32.GetWindowDC.argtypes = [wintypes.HWND]
+    _u32.GetWindowDC.restype = wintypes.HDC
+    _u32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    _u32.ReleaseDC.restype = ctypes.c_int
+    _g32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    _g32.CreateCompatibleDC.restype = wintypes.HDC
+    _g32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    _g32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+    _g32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+    _g32.SelectObject.restype = wintypes.HGDIOBJ
+    _g32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    _g32.DeleteObject.restype = wintypes.BOOL
+    _g32.DeleteDC.argtypes = [wintypes.HDC]
+    _g32.DeleteDC.restype = wintypes.BOOL
 else:
     _u32 = _g32 = _k32 = _dwm = None
 
@@ -63,8 +79,7 @@ def _nome_processo(pid: int) -> str:
         buf = ctypes.create_unicode_buffer(260)
         sz = wintypes.DWORD(260)
         if _k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(sz)):
-            caminho = buf.value
-            return caminho.rsplit("\\", 1)[-1]
+            return buf.value.rsplit("\\", 1)[-1]
         return ""
     finally:
         _k32.CloseHandle(h)
@@ -105,9 +120,7 @@ def listar_janelas() -> list[dict]:
     EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def callback(hwnd, _lparam):
-        if not _u32.IsWindowVisible(hwnd):
-            return True
-        if _u32.IsIconic(hwnd):
+        if not _u32.IsWindowVisible(hwnd) or _u32.IsIconic(hwnd):
             return True
         comp = _u32.GetWindowTextLengthW(hwnd)
         if comp <= 0:
@@ -135,7 +148,6 @@ def listar_janelas() -> list[dict]:
         return True
 
     _u32.EnumWindows(EnumWindowsProc(callback), 0)
-    # Coloca janelas do Roblox primeiro na lista
     encontradas.sort(key=lambda j: (0 if "roblox" in (j["titulo"] + " " + j["processo"]).lower() else 1, j["titulo"].lower()))
     return encontradas
 
@@ -151,9 +163,7 @@ def achar_janela_por_titulo(parte_titulo: str) -> int | None:
 
 
 def capturar_janela(hwnd: int):
-    """Captura exclusivamente o conteudo da janela 'hwnd' (mesmo coberta por outros apps).
-    Retorna (img_bgr, (left, top, width, height)) ou (None, motivo_erro).
-    """
+    """Captura exclusivamente o conteudo da janela 'hwnd' (mesmo coberta por outros apps)."""
     if not _u32 or not _g32:
         return None, "Win32 disponivel apenas no Windows."
     if not hwnd or not _u32.IsWindow(hwnd):
@@ -178,7 +188,6 @@ def capturar_janela(hwnd: int):
     old_obj = _g32.SelectObject(mem_dc, bmp)
 
     try:
-        # Flag 2 = PW_RENDERFULLCONTENT (captura DWM / DirectX da janela sem oclusoes acima)
         ok = _u32.PrintWindow(wintypes.HWND(hwnd), mem_dc, PW_RENDERFULLCONTENT)
         if not ok:
             ok = _u32.PrintWindow(wintypes.HWND(hwnd), mem_dc, 0)
@@ -188,7 +197,7 @@ def capturar_janela(hwnd: int):
         bmi = BITMAPINFO()
         bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
         bmi.bmiHeader.biWidth = w
-        bmi.bmiHeader.biHeight = -h  # top-down BGRX
+        bmi.bmiHeader.biHeight = -h
         bmi.bmiHeader.biPlanes = 1
         bmi.bmiHeader.biBitCount = 32
         bmi.bmiHeader.biCompression = BI_RGB

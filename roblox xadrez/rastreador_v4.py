@@ -1,4 +1,4 @@
-"""rastreador_v4.py - Rastreador Bayesiano por Lances Legais e Oclusao v4.1."""
+"""rastreador_v4.py - Rastreador Bayesiano por Lances Legais e Oclusao v4.2."""
 
 from __future__ import annotations
 

@@ -1,30 +1,21 @@
-XADREZ AO VIVO v4.1 — CAPTURA ISOLADA DE JANELA + VISAO ANTI-FALHAS
+XADREZ AO VIVO v4.2 — PACOTE COMPLETO
 
-v4.1b - PAINEL NOVO + OPCOES DE VOLTA:
-- Painel redesenhado (responsivo: celular, tablet, computador; Chrome, Edge, Firefox, Safari).
-- Voltou o controle de ELO da maquina (barra + botao Maximo) e a chave "Mostrar destaques na tela".
-  As duas escolhas sao salvas em opcoes.json e valem na proxima vez que abrir.
-- Trocar o Elo reanalisa a posicao na hora. Substitua xadrez_ao_vivo.py e painel.html.
-- NAO TESTADO no Windows/Roblox/Stockfish. A pre-jogada (destaque vermelho do lance do adversario)
-  continua desligada, pois a pre-analise nao esta ligada na v4.1.
+CORRECOES DA v4.2:
+1) Fim definitivo do bloco preto no canto superior esquerdo (destaque.py):
+   - Substituido o Tkinter com -transparentcolor por 2 janelas Win32 puras usando
+     SetWindowRgn (anel oco real: o interior da casa nao existe na janela).
+   - O destaque se oculta automaticamente (SW_HIDE) se outro app maximizado
+     cobrir o tabuleiro do Roblox, mantendo o leitor rodando por tras em tempo real.
 
-NOVIDADE v4.1 (LEITURA POR TRAS DE OUTROS APPS):
-- Nova aba "Janela Alvo" no painel (e modulo captura_janela.py):
-  Escolha a janela do Roblox na lista. O programa usa PrintWindow com
-  PW_RENDERFULLCONTENT do Windows para ler exclusivamente os pixels da
-  janela escolhida.
-- Resultado: mesmo que voce abra WhatsApp, navegador, Discord ou o proprio
-  painel POR CIMA do tabuleiro do Roblox, a leitura continua 100% limpa em
-  tempo real (so nao minimize a janela do Roblox).
+2) Destaque e melhor lance aparecendo desde o lance 0 (xadrez_ao_vivo.py):
+   - Adicionado SetProcessDpiAwareness(2) no inicio para coordenadas exatas no Windows.
+   - Stockfish analisa imediatamente na posicao inicial, no reset e ao inverter lado.
+   - Integrado com meio_de_partida.py e pre_analise.py.
 
-MELHORIAS v4.0 MANTIDAS:
-1) Detector de oclusao + rastreador bayesiano por lances legais (rastreador_v4.py).
-2) Paleta dinamica + classificador HOG 4x4x8 invariante a brilho/HDR (visao_v4.py).
-3) Limpeza de halo vermelho de xeque, supressao de pontos de lance legal e anti-arraste.
-4) Overlay Win32 sem roubo de foco e sem cintilacao (destaque.py).
+3) Painel responsivo melhorado (painel.html):
+   - Barra de avaliacao, Elo configuravel, aba Janela Alvo e seta de premove.
 
-COMO INSTALAR:
-1. Extraia os arquivos deste ZIP na sua pasta "roblox xadrez" (substituindo os antigos).
-2. Mantenha seus arquivos config.json, modelos.npz, save.json e stockfish_caminho.txt.
-3. Abra o iniciar.bat e escolha a janela do Roblox na aba "Janela Alvo" (ou deixe
-   que ele vincule o Roblox automaticamente ao abrir).
+COMO USAR:
+1. Extraia a pasta completa e abra iniciar.bat (se ja tiver seu config.json ou
+   stockfish_caminho.txt personalizado, confira se o caminho do Stockfish confere).
+2. Na aba "Janela Alvo" do painel, confirme que a janela do Roblox esta fixada.
