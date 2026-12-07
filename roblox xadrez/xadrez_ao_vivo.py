@@ -1,8 +1,10 @@
-"""xadrez_ao_vivo.py v4.2 - Orquestrador Completo com:
-- DPI Awareness (_dpi) para alinhamento exato do destaque no Windows 10/11;
-- Analise imediata na posicao inicial, apos reset e ao trocar de lado;
-- Captura isolada de janela (captura_janela.py) + Visao HOG (visao_v4.py) + Rastreador Bayesiano;
-- Entrada no meio da partida (meio_de_partida.py) e pre-analise em segundo plano (pre_analise.py).
+"""xadrez_ao_vivo.py v4.7 - Orquestrador Definitivo.
+
+Novidades da v4.7:
+- Corrige falso halo de xeque nas 32 casas escuras marrons (vermelho > 72 e R > 1.48*G),
+  eliminando a sobrescrita de cavalos/bispos/torres por Reis extras.
+- Alinha v_hog (silhueta binaria), tam (casa cheia) e filtro de cor com modelos.npz.
+- Sincronia instantanea em 1 frame (abertura 0/1/2 lances + meio de partida imediato).
 """
 
 import ctypes
@@ -10,12 +12,14 @@ import json
 import os
 import time
 import threading
+import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import chess
 import chess.engine
+import cv2
 import mss
 import numpy as np
 
@@ -38,16 +42,20 @@ try:
 except ImportError:
     pre_analise = None
 
+VERSAO = "4.7"
 DIR = os.path.dirname(os.path.abspath(__file__))
 CFG = os.path.join(DIR, "config.json")
 TPL = os.path.join(DIR, "modelos.npz")
 OPC = os.path.join(DIR, "opcoes.json")
+LOG = os.path.join(DIR, "log.txt")
+FALHA_JPG = os.path.join(DIR, "debug_falha.jpg")
 PORT = 8765
-TEMPO = 0.25
+TEMPO = 0.11
+NOTA_MIN_SEMEAR = 0.68
 
 S = {
-    "versao": "4.2",
-    "status": "Iniciando Xadrez ao Vivo v4.2…",
+    "versao": VERSAO,
+    "status": "Iniciando Xadrez ao Vivo v%s…" % VERSAO,
     "fen": chess.STARTING_FEN,
     "sans": [],
     "cur": 0,
@@ -63,9 +71,42 @@ S = {
     "ocluidas": [],
     "hwnd_alvo": None,
     "janela_titulo": None,
+    "sinc": False,
+    "captura": None,
+    "regiao": None,
+    "fen_lido": None,
+    "nota": None,
+    "dest_info": None,
+    "frames": 0,
 }
 
 COMANDOS = {"hwnd": None, "lado": None, "reset": False, "elo": None, "dest": None}
+IMG = {"jpg": None, "t": 0.0}
+
+_log_lock = threading.Lock()
+
+
+def log(msg):
+    linha = "%s  %s" % (time.strftime("%H:%M:%S"), msg)
+    try:
+        with _log_lock:
+            if os.path.isfile(LOG) and os.path.getsize(LOG) > 400_000:
+                with open(LOG, "r", encoding="utf-8", errors="replace") as f:
+                    resto = f.readlines()[-800:]
+                with open(LOG, "w", encoding="utf-8") as f:
+                    f.writelines(resto)
+            with open(LOG, "a", encoding="utf-8") as f:
+                f.write(linha + "\n")
+    except Exception:
+        pass
+
+
+def log_cauda(n=70):
+    try:
+        with open(LOG, "r", encoding="utf-8", errors="replace") as f:
+            return "".join(f.readlines()[-n:])
+    except Exception:
+        return "(sem log ainda)"
 
 
 class Cache(dict):
@@ -106,6 +147,46 @@ def salvar_opcoes(**kw):
         json.dump(o, open(OPC, "w", encoding="utf-8"))
     except Exception:
         pass
+
+
+class MotorSeguro:
+    """Stockfish que se reabre sozinho se o processo cair."""
+
+    def __init__(self, caminho):
+        self.caminho = caminho
+        self.opts = {}
+        self.m = None
+        self.reinicios = 0
+        self._abrir()
+
+    def _abrir(self):
+        self.m = chess.engine.SimpleEngine.popen_uci(self.caminho, timeout=8)
+        if self.opts:
+            try:
+                self.m.configure(self.opts)
+            except Exception:
+                pass
+
+    @property
+    def options(self):
+        return self.m.options
+
+    def configure(self, opts):
+        self.m.configure(opts)
+        self.opts.update(opts)
+
+    def analyse(self, *a, **k):
+        try:
+            return self.m.analyse(*a, **k)
+        except Exception as err:
+            self.reinicios += 1
+            log("Stockfish falhou (%s: %s); reiniciando (%d)" % (type(err).__name__, err, self.reinicios))
+            try:
+                self.m.close()
+            except Exception:
+                pass
+            self._abrir()
+            return self.m.analyse(*a, **k)
 
 
 def aplicar_elo(motor, elo):
@@ -165,16 +246,20 @@ def calcular(motor, board: chess.Board):
     return {"uci": mv.uci(), "san": board.san(mv), "cp": cp, "pv": sans_pv, "pre": pre_uci}
 
 
-def analisar_e_publicar(motor, jogo: chess.Board, pre_mod, status_txt: str):
-    k = jogo.epd()
-    if k in ANDAMENTO:
-        ANDAMENTO[k].wait(2.0)
-    a = CACHE.get(k)
-    if a is None:
-        a = calcular(motor, jogo)
-        if a is not None:
-            CACHE[k] = a
-    if a:
+class AnalisadorAsync:
+    """Roda o Stockfish em thread separada para nunca travar a leitura/destaque."""
+
+    def __init__(self, motor, pre_mod, dest):
+        self.motor = motor
+        self.pre_mod = pre_mod
+        self.dest = dest
+        self.seq = 0
+        self.lock = threading.Lock()
+        self.pedido = None
+        self.ev = threading.Event()
+        threading.Thread(target=self._rodar, daemon=True).start()
+
+    def _publicar(self, jogo: chess.Board, a: dict, status_txt: str):
         S.update(
             fen=jogo.fen(),
             melhor=a["uci"],
@@ -184,17 +269,104 @@ def analisar_e_publicar(motor, jogo: chess.Board, pre_mod, status_txt: str):
             pre=a.get("pre"),
             status=status_txt,
         )
-        if pre_mod:
-            pre_mod.alvo(jogo, a)
-    else:
-        S.update(fen=jogo.fen(), melhor=None, melhor_san=None, pv=[], pre=None, status="Fim da partida.")
+        if self.dest:
+            self.dest.acordar()
+        if self.pre_mod:
+            self.pre_mod.alvo(jogo, a)
+
+    def solicitar(self, jogo: chess.Board, status_txt: str):
+        k = jogo.epd()
+        a = CACHE.get(k)
+        if a is None and k in ANDAMENTO:
+            ANDAMENTO[k].wait(0.05)
+            a = CACHE.get(k)
+        if a is not None:
+            with self.lock:
+                self.seq += 1
+            self._publicar(jogo, a, status_txt)
+            return
+        if jogo.is_game_over():
+            with self.lock:
+                self.seq += 1
+            S.update(fen=jogo.fen(), melhor=None, melhor_san=None, pv=[], pre=None, status="Fim da partida.")
+            if self.dest:
+                self.dest.acordar()
+            return
+        with self.lock:
+            self.seq += 1
+            seq_atual = self.seq
+            self.pedido = (jogo.copy(), k, status_txt, seq_atual)
+        S.update(fen=jogo.fen(), melhor=None, status=status_txt)
+        if self.dest:
+            self.dest.acordar()
+        self.ev.set()
+
+    def _rodar(self):
+        while True:
+            self.ev.wait()
+            self.ev.clear()
+            with self.lock:
+                ped = self.pedido
+                self.pedido = None
+            if not ped:
+                continue
+            pos, k, status_txt, seq_atual = ped
+            a = CACHE.get(k)
+            if a is None:
+                try:
+                    a = calcular(self.motor, pos)
+                except Exception as err:
+                    S["motor_ok"] = False
+                    S["status"] = "Stockfish nao respondeu: %s" % err
+                    log("calcular falhou: %s: %s" % (type(err).__name__, err))
+                    continue
+                if a is not None:
+                    CACHE[k] = a
+            with self.lock:
+                atual = (seq_atual == self.seq)
+            if atual:
+                if a:
+                    self._publicar(pos, a, status_txt)
+                else:
+                    S.update(fen=pos.fen(), melhor=None, melhor_san=None, pv=[], pre=None, status="Fim da partida.")
+                    if self.dest:
+                        self.dest.acordar()
+
+
+def montar_debug(raw, grade, ocluidas):
+    """Imagem do tabuleiro lido, com a peca que o programa 'viu' em cada casa."""
+    try:
+        im = raw.copy()
+        h, w = im.shape[:2]
+        for i in range(1, 8):
+            cv2.line(im, (int(w * i / 8), 0), (int(w * i / 8), h), (90, 90, 90), 1)
+            cv2.line(im, (0, int(h * i / 8)), (w, int(h * i / 8)), (90, 90, 90), 1)
+        esc = max(0.5, h / 520.0)
+        for r in range(8):
+            for c in range(8):
+                cx, cy = int(w * (c + 0.5) / 8), int(h * (r + 0.5) / 8)
+                if (r, c) in ocluidas:
+                    cv2.putText(im, "X", (cx - 8, cy + 8), cv2.FONT_HERSHEY_SIMPLEX, esc * 1.2, (0, 0, 255), 2)
+                    continue
+                x = grade[r][c]
+                if x:
+                    t = x[0].upper() if x[1] else x[0]
+                    cv2.putText(im, t, (cx - 10, cy + 10), cv2.FONT_HERSHEY_SIMPLEX, esc * 1.3, (0, 0, 0), 5)
+                    cv2.putText(im, t, (cx - 10, cy + 10), cv2.FONT_HERSHEY_SIMPLEX, esc * 1.3,
+                                (60, 255, 60) if x[1] else (60, 160, 255), 2)
+        ok, buf = cv2.imencode(".jpg", im, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+        return buf.tobytes() if ok else None
+    except Exception:
+        return None
 
 
 def main():
     _dpi()
+    log("=== Xadrez ao Vivo v%s iniciado ===" % VERSAO)
     cfg, modelos_v4, lim = carregar_recursos()
     sf_path = achar_stockfish()
-    motor = chess.engine.SimpleEngine.popen_uci(sf_path, timeout=6)
+    motor = MotorSeguro(sf_path)
+    log("Stockfish: %s" % sf_path)
     jogo = chess.Board()
     inv = None
     dest = destaque.Destaque(S) if destaque else None
@@ -214,7 +386,7 @@ def main():
     pre_mod = None
     if pre_analise:
         try:
-            pre_mod = pre_analise.Pre(sf_path, chess, CACHE, S, TEMPO, calcular, ANDAMENTO)
+            pre_mod = pre_analise.Pre(sf_path, chess, CACHE, S, TEMPO, calcular, ANDAMENTO, alternativas=3)
         except Exception:
             pre_mod = None
 
@@ -225,10 +397,12 @@ def main():
             if j["hwnd"] == hwnd_auto:
                 S["janela_titulo"] = j["titulo"]
                 break
+        log("Janela alvo automatica: %s" % S["janela_titulo"])
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             u = urlparse(self.path)
+            code = 200
             if u.path == "/estado":
                 body = json.dumps(S).encode("utf-8")
                 ctype = "application/json"
@@ -259,10 +433,21 @@ def main():
                 COMANDOS["reset"] = True
                 body = b"ok"
                 ctype = "text/plain"
+            elif u.path == "/leitura.jpg":
+                if IMG["jpg"]:
+                    body = IMG["jpg"]
+                    ctype = "image/jpeg"
+                else:
+                    body = b""
+                    ctype = "text/plain"
+                    code = 404
+            elif u.path == "/log":
+                body = log_cauda().encode("utf-8")
+                ctype = "text/plain; charset=utf-8"
             else:
                 body = open(os.path.join(DIR, "painel.html"), "rb").read()
                 ctype = "text/html; charset=utf-8"
-            self.send_response(200)
+            self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
@@ -276,18 +461,85 @@ def main():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     webbrowser.open("http://localhost:%d" % PORT)
 
-    # Analisa a posicao inicial imediatamente para o painel nao abrir vazio
-    analisar_e_publicar(motor, jogo, pre_mod, "Aguardando tabuleiro…")
+    analisador = AnalisadorAsync(motor, pre_mod, dest)
+    analisador.solicitar(jogo, "Aguardando tabuleiro…")
 
-    sct = mss.mss()
+    sct = mss.MSS() if hasattr(mss, "MSS") else mss.mss()
+
+    def img_por_tela(hw):
+        rect = captura_janela.rect_bruto(hw)
+        if rect is None:
+            return None, "Janela selecionada foi fechada."
+        if captura_janela.esta_minimizada(hw):
+            return None, "Janela minimizada: restaure a janela do Roblox."
+        l, t, w, h = rect
+        if w < 100 or h < 100:
+            return None, "Janela pequena demais."
+        mon = sct.monitors[0]
+        ml, mt = int(mon["left"]), int(mon["top"])
+        mr, mb = ml + int(mon["width"]), mt + int(mon["height"])
+        cl, ct = max(ml, l), max(mt, t)
+        cr, cb = min(mr, l + w), min(mb, t + h)
+        cw, ch = cr - cl, cb - ct
+        if cw < 100 or ch < 100:
+            return None, "Janela fora da area visivel da tela."
+        shot = sct.grab({"left": cl, "top": ct, "width": cw, "height": ch})
+        arr = np.array(shot)[:, :, :3]
+        return np.ascontiguousarray(arr), (cl, ct, cw, ch)
+
     frames_estaveis = 0
     ultimo_lance_cand = None
     falhas_sem_match = 0
-    tab_na_janela = None
+    sem_match_desde = None
+    cand_semear = None
+    cand_semear_n = 0
+    falhas_tab_tela = 0
+    tab_tela = None
     inicial_publicado = False
+    turno_incerto = False
+    ultima_busca = 0.0
+    transit_ini = None
+    transit_avisado = False
+    dest_ultima_tentativa = -10.0
+    ultimo_status_log = None
+    ultimo_status_t = 0.0
+    ultima_semente_log = 0.0
+    ultima_falha_img = 0.0
+    captura_anterior = None
+
+    def _xeques_sq(xqs, inv_f):
+        out = set()
+        for r, c in xqs:
+            out.add(chess.square(7 - c if inv_f else c, r if inv_f else 7 - r))
+        return out
+
+    def _parece_inicial(grade_l, ocl_l, inv_f, fen_l):
+        if fen_l == chess.STARTING_BOARD_FEN:
+            return True
+        sc0 = rastreador_v4._pontuar_tabuleiro(chess.Board(), grade_l, ocl_l, inv_f)
+        if sc0 >= 0.80:
+            return True
+        if sc0 >= 0.72:
+            ranks = fen_l.split("/")
+            meio_vazias = sum(1 for rk in ranks[2:6] if rk == "8")
+            pb = ranks[1].count("p")
+            pw = ranks[6].count("P")
+            if meio_vazias == 4 and pb >= 7 and pw >= 7:
+                return True
+        return False
 
     while True:
-        time.sleep(0.03)
+        time.sleep(0.012)
+        agora = time.time()
+
+        if pre_mod:
+            pre_mod.destravar(1.0)
+
+        if S["status"] != ultimo_status_log and agora - ultimo_status_t > 0.3:
+            ultimo_status_log = S["status"]
+            ultimo_status_t = agora
+            log("status: %s" % S["status"])
+
         if COMANDOS["reset"]:
             COMANDOS["reset"] = False
             jogo = chess.Board()
@@ -296,7 +548,10 @@ def main():
             frames_estaveis = 0
             ultimo_lance_cand = None
             inicial_publicado = False
-            analisar_e_publicar(motor, jogo, pre_mod, "Partida zerada.")
+            turno_incerto = False
+            S["sinc"] = False
+            log("Nova partida (botao)")
+            analisador.solicitar(jogo, "Partida zerada.")
 
         if COMANDOS["elo"] is not None:
             e = max(S["elo_min"], min(S["elo_max"], COMANDOS["elo"]))
@@ -305,31 +560,34 @@ def main():
                 S["elo"] = e
                 CACHE.clear()
                 salvar_opcoes(elo=e)
-                analisar_e_publicar(motor, jogo, pre_mod, S["status"])
+                analisador.solicitar(jogo, S["status"])
 
         if COMANDOS["dest"] is not None:
             S["dest"] = bool(COMANDOS["dest"]) and dest is not None
             COMANDOS["dest"] = None
             salvar_opcoes(destaque=S["dest"])
-
-        if dest:
-            if S["dest"] and regiao and not dest.ativo:
-                if dest.th is not None and dest.th.is_alive():
-                    dest.th.join(0.3)
-                dest.ligar(regiao)
-            elif not S["dest"] and dest.ativo:
-                dest.desligar()
+            if dest:
+                dest.acordar()
 
         if COMANDOS["lado"] is not None:
             inv = S["inv"] = bool(COMANDOS["lado"])
             COMANDOS["lado"] = None
             falhas_sem_match = 0
-            analisar_e_publicar(motor, jogo, pre_mod, "Lado atualizado.")
+            log("Lado definido pelo botao: %s embaixo" % ("pretas" if inv else "brancas"))
+            analisador.solicitar(jogo, "Lado atualizado.")
 
         if COMANDOS["hwnd"] is not None:
             hw = COMANDOS["hwnd"]
             COMANDOS["hwnd"] = None
-            tab_na_janela = None
+            tab_tela = None
+            falhas_tab_tela = 0
+            regiao = None
+            captura_anterior = None
+            S["regiao"] = None
+            S["fen_lido"] = None
+            S["nota"] = None
+            if dest:
+                dest.acordar()
             if hw == 0:
                 S["hwnd_alvo"] = None
                 S["janela_titulo"] = None
@@ -340,54 +598,247 @@ def main():
                     if j["hwnd"] == hw:
                         S["janela_titulo"] = j["titulo"]
                         break
+            log("Janela alvo: %s" % (S["janela_titulo"] or "tela inteira"))
 
+        extra_cap = ""
         if S["hwnd_alvo"]:
-            img_win, info_win = captura_janela.capturar_janela(S["hwnd_alvo"])
+            hw = S["hwnd_alvo"]
+            rect = captura_janela.rect_bruto(hw)
+            if rect is None:
+                S["captura"] = None
+                S["status"] = "Janela selecionada foi fechada: escolha outra na aba Janela Alvo."
+                time.sleep(0.2)
+                continue
+            reg_t = (tab_tela[0], tab_tela[1], tab_tela[2], tab_tela[2]) if tab_tela else rect
+            pts = captura_janela.pontos_descobertos(hw, *reg_t)
+            descoberta = (pts >= 5)
+            if descoberta:
+                ordem = ["tela", "janela"]
+            elif pts >= 4:
+                ordem = ["janela", "tela"]
+            else:
+                ordem = ["janela"]
+            pode_buscar = (agora - ultima_busca) >= 0.25
+            buscou = False
+            img_win = info_win = metodo = None
+            tx_ach = ty_ach = tl_ach = 0
+            msg_erro = None
+            for m in ordem:
+                try:
+                    if m == "tela":
+                        im, inf = img_por_tela(hw)
+                    else:
+                        im, inf = captura_janela.capturar_janela(hw)
+                except Exception as err:
+                    msg_erro = "%s: %s" % (m, err)
+                    continue
+                if im is None:
+                    msg_erro = str(inf)
+                    continue
+                if float(im[::16, ::16].mean()) < 2.0:
+                    msg_erro = "imagem preta via %s" % m
+                    continue
+                wx0, wy0, ww, wh = inf
+                ok = False
+                if tab_tela is not None:
+                    tx0, ty0, tl0 = tab_tela[0] - wx0, tab_tela[1] - wy0, tab_tela[2]
+                    if tx0 >= 0 and ty0 >= 0 and tx0 + tl0 <= ww and ty0 + tl0 <= wh:
+                        if visao_v4.tabuleiro_ok_v4(im[ty0:ty0 + tl0, tx0:tx0 + tl0]):
+                            ok = True
+                            falhas_tab_tela = 0
+                            tx_ach, ty_ach, tl_ach = tx0, ty0, tl0
+                        else:
+                            falhas_tab_tela += 1
+                    else:
+                        falhas_tab_tela += 1
+                if not ok and (tab_tela is None or falhas_tab_tela >= 3) and (pode_buscar or captura_anterior is None):
+                    buscou = True
+                    ach = visao_v4.achar_tabuleiro_v4(im)
+                    if ach:
+                        tab_tela = (wx0 + ach[0], wy0 + ach[1], ach[2])
+                        falhas_tab_tela = 0
+                        tx_ach, ty_ach, tl_ach = ach
+                        ok = True
+                        log("Tabuleiro encontrado via %s: x=%d y=%d lado=%d" % (m, ach[0], ach[1], ach[2]))
+                if ok:
+                    img_win, info_win, metodo = im, inf, m
+                    break
+            if buscou:
+                ultima_busca = time.time()
             if img_win is None:
-                S["status"] = "Janela isolada: %s" % info_win
+                falhas_sem_match = 0
+                frames_estaveis = 0
+                ultimo_lance_cand = None
+                S["captura"] = None
+                if msg_erro:
+                    S["status"] = "Janela '%s': %s" % (S["janela_titulo"] or "alvo", msg_erro)
+                else:
+                    S["status"] = "Janela '%s' capturada (aguardando tabuleiro…)" % (S["janela_titulo"] or "alvo")
+                time.sleep(0.05)
                 continue
             wx, wy, ww, wh = info_win
-            if tab_na_janela is None or not visao_v4.tabuleiro_ok_v4(
-                img_win[tab_na_janela[1]:tab_na_janela[1] + tab_na_janela[2], tab_na_janela[0]:tab_na_janela[0] + tab_na_janela[2]]
-            ):
-                ach = visao_v4.achar_tabuleiro_v4(img_win)
-                if not ach:
-                    S["status"] = "Janela '%s' capturada (aguardando tabuleiro…)" % (S["janela_titulo"] or "alvo")
-                    continue
-                tab_na_janela = ach
-            tx, ty, tl = tab_na_janela
-            raw = img_win[ty:ty + tl, tx:tx + tl]
-            nova = {"left": wx + tx, "top": wy + ty, "width": tl, "height": tl}
+            raw = img_win[ty_ach:ty_ach + tl_ach, tx_ach:tx_ach + tl_ach]
+            nova = {"left": wx + tx_ach, "top": wy + ty_ach, "width": tl_ach, "height": tl_ach}
             if nova != regiao:
                 regiao = nova
+                S["regiao"] = nova
                 if dest:
                     dest.atualizar_regiao(regiao)
+            S["captura"] = "tela (direta)" if metodo == "tela" else "PrintWindow"
+            if metodo == "janela" and not descoberta:
+                extra_cap = " · Roblox coberto, lendo via PrintWindow"
         else:
             regiao = {"left": cfg["left"], "top": cfg["top"], "width": cfg["width"], "height": cfg["height"]}
+            S["regiao"] = regiao
+            S["captura"] = "tela inteira (regiao fixa)"
             if dest:
                 dest.atualizar_regiao(regiao)
             raw = np.ascontiguousarray(np.array(sct.grab(cfg))[:, :, :3])
             if not visao_v4.tabuleiro_ok_v4(raw):
                 S["status"] = "Procurando tabuleiro na tela…"
+                time.sleep(0.05)
                 continue
 
+        if S["captura"] != captura_anterior:
+            captura_anterior = S["captura"]
+            log("Captura agora: %s" % S["captura"])
+
+        if dest:
+            if S["dest"] and regiao:
+                vivo = dest.th is not None and dest.th.is_alive()
+                if (not dest.ativo or not vivo) and agora - dest_ultima_tentativa > 1.0:
+                    dest_ultima_tentativa = agora
+                    if dest.th is not None and not vivo and dest.ativo:
+                        log("Destaque parou sozinho (%s); religando" % S.get("dest_info"))
+                    if vivo:
+                        dest.desligar()
+                        dest.th.join(0.5)
+                    dest.ativo = False
+                    dest.ligar(regiao)
+            elif not S["dest"] and dest.ativo:
+                dest.desligar()
+
+        S["frames"] += 1
         grade, ocluidas, xeques, transitorio, marcadas = visao_v4.ler_casas_v4(raw, modelos_v4, lim)
         if inv is not None:
             S["ocluidas"] = [chess.square_name(chess.square(c if not inv else 7 - c, 7 - r if not inv else r)) for r, c in ocluidas]
 
+        if agora - IMG["t"] > 0.45:
+            IMG["t"] = agora
+            jpg = montar_debug(raw, grade, ocluidas)
+            if jpg:
+                IMG["jpg"] = jpg
+
+        ignorar_transit = False
         if transitorio:
-            frames_estaveis = 0
-            continue
+            if transit_ini is None:
+                transit_ini = agora
+            if agora - transit_ini < 0.7:
+                frames_estaveis = 0
+                continue
+            ignorar_transit = True
+            if not transit_avisado:
+                transit_avisado = True
+                log("Leitura 'transitoria' prolongada: ignorando o filtro de transicao")
+        else:
+            transit_ini = None
+            transit_avisado = False
 
         if inv is None:
-            inv = False if not meio else (meio.lado(grade) or False)
-            S["inv"] = inv
-            analisar_e_publicar(motor, jogo, pre_mod, "Tabuleiro detectado (v4.2).")
-            inicial_publicado = True
+            if transitorio and not ignorar_transit:
+                continue
+            lado_det = meio.lado(grade) if meio else None
+            cands_inv = [lado_det] if lado_det is not None else [False, True]
+            sincronizou_ini = False
+            for inv_cand in cands_inv:
+                fen_ini = visao_v4.fen_de_grade(grade, bool(inv_cand))
+                S["fen_lido"] = fen_ini
+                xqs_ini = _xeques_sq(xeques, bool(inv_cand))
+                if _parece_inicial(grade, ocluidas, bool(inv_cand), fen_ini):
+                    inv = S["inv"] = bool(inv_cand)
+                    jogo = chess.Board()
+                    S["sinc"] = True
+                    S["nota"] = round(float(rastreador_v4._pontuar_tabuleiro(jogo, grade, ocluidas, inv)), 3)
+                    log("Lado detectado: %s embaixo (posicao inicial)" % ("pretas" if inv else "brancas"))
+                    analisador.solicitar(jogo, "Tabuleiro detectado (v%s)." % VERSAO)
+                    inicial_publicado = True
+                    sincronizou_ini = True
+                    break
+                ab = rastreador_v4.sincronizar_abertura(grade, ocluidas, bool(inv_cand), chess, xeques_sq=xqs_ini)
+                if ab:
+                    jb_ab, desc_ab, sc_ab = ab
+                    inv = S["inv"] = bool(inv_cand)
+                    jogo = jb_ab
+                    CACHE.clear()
+                    S["sinc"] = True
+                    S["nota"] = round(float(sc_ab), 3)
+                    log("Lado detectado: %s embaixo (%s, nota %.2f)" % ("pretas" if inv else "brancas", desc_ab, sc_ab))
+                    analisador.solicitar(jogo, desc_ab)
+                    inicial_publicado = True
+                    turno_incerto = False
+                    sincronizou_ini = True
+                    break
+                if meio:
+                    res = meio.semear(fen_ini, grade, marcadas, bool(inv_cand), chess, jogo_ant=None, ocluidas=ocluidas, xeques_sq=xqs_ini)
+                    if res:
+                        sc_ini = rastreador_v4._pontuar_tabuleiro(res[0], grade, ocluidas, bool(inv_cand))
+                        S["nota"] = round(float(sc_ini), 3)
+                        if sc_ini >= NOTA_MIN_SEMEAR:
+                            inv = S["inv"] = bool(inv_cand)
+                            jogo, nota_txt = res
+                            CACHE.clear()
+                            S["sinc"] = True
+                            log("Lado detectado: %s embaixo" % ("pretas" if inv else "brancas"))
+                            log("Entrada no meio da partida: %s" % jogo.fen())
+                            analisador.solicitar(jogo, nota_txt)
+                            inicial_publicado = True
+                            turno_incerto = (meio.vez_brancas(grade, marcadas) is None and not xqs_ini)
+                            sincronizou_ini = True
+                            break
+            if not sincronizou_ini:
+                if meio:
+                    S["status"] = "Tabuleiro detectado, sincronizando com a partida…"
+                    if agora - ultima_semente_log > 5.0:
+                        ultima_semente_log = agora
+                        log("Aguardando sincronia inicial. FEN lido: %s" % (S["fen_lido"] or "-"))
+                    continue
+                inv = S["inv"] = bool(cands_inv[0])
 
-        tipo, dados, confianca = rastreador_v4.reconciliar_lance(jogo, grade, ocluidas, bool(inv), chess)
+        fen_lido_chk = visao_v4.fen_de_grade(grade, bool(inv))
+        S["fen_lido"] = fen_lido_chk
+        if _parece_inicial(grade, ocluidas, bool(inv), fen_lido_chk) and jogo.board_fen() != chess.STARTING_BOARD_FEN:
+            jogo = chess.Board()
+            CACHE.clear()
+            falhas_sem_match = 0
+            sem_match_desde = None
+            cand_semear = None
+            cand_semear_n = 0
+            frames_estaveis = 0
+            ultimo_lance_cand = None
+            turno_incerto = False
+            S["sinc"] = True
+            log("Nova partida detectada pela posicao inicial")
+            analisador.solicitar(jogo, "Nova partida detectada.")
+            continue
+
+        xqs_atual = _xeques_sq(xeques, bool(inv))
+        tipo, dados, nota = rastreador_v4.reconciliar_lance(jogo, grade, ocluidas, bool(inv), chess, xeques_sq=xqs_atual)
+        S["nota"] = round(float(nota), 3)
+        if tipo == "nenhum" and (turno_incerto or falhas_sem_match >= 2 or (xqs_atual and not jogo.is_check())):
+            jogo_alt = jogo.copy()
+            jogo_alt.turn = not jogo_alt.turn
+            t2, d2, c2 = rastreador_v4.reconciliar_lance(jogo_alt, grade, ocluidas, bool(inv), chess, xeques_sq=xqs_atual)
+            if t2 in ("lance", "duplo"):
+                jogo = jogo_alt
+                tipo, dados, nota = t2, d2, c2
+                turno_incerto = False
+
         if tipo in ("lance", "duplo"):
             falhas_sem_match = 0
+            sem_match_desde = None
+            cand_semear = None
+            cand_semear_n = 0
+            turno_incerto = False
             chave = str(dados)
             if chave == ultimo_lance_cand:
                 frames_estaveis += 1
@@ -395,41 +846,115 @@ def main():
                 ultimo_lance_cand = chave
                 frames_estaveis = 1
 
-            if frames_estaveis >= 2:
+            precisa = 1 if (tipo == "lance" and nota >= 0.88) else 2
+            if frames_estaveis >= precisa:
                 if tipo == "lance":
+                    try:
+                        log("Lance lido: %s (nota %.2f)" % (jogo.san(dados), nota))
+                    except Exception:
+                        pass
                     jogo.push(dados)
                 else:
+                    log("Dois lances lidos de uma vez (nota %.2f)" % nota)
                     for m in dados:
                         jogo.push(m)
                 frames_estaveis = 0
                 ultimo_lance_cand = None
                 inicial_publicado = True
-                analisar_e_publicar(motor, jogo, pre_mod, "Lendo %s (v4.2)" % (S["janela_titulo"] or "tela"))
+                S["sinc"] = True
+                analisador.solicitar(jogo, "Lendo %s (v%s)%s" % (S["janela_titulo"] or "tela", VERSAO, extra_cap))
         elif tipo == "igual":
             falhas_sem_match = 0
-            if not inicial_publicado or not S.get("melhor"):
-                analisar_e_publicar(motor, jogo, pre_mod, "Estável v4.2 · %s" % (S["janela_titulo"] or "Tela inteira"))
+            sem_match_desde = None
+            cand_semear = None
+            cand_semear_n = 0
+            frames_estaveis = 0
+            ultimo_lance_cand = None
+            if not S["sinc"]:
+                log("Sincronizado com a partida (nota %.2f)" % nota)
+                if dest:
+                    dest.acordar()
+            S["sinc"] = True
+            if not inicial_publicado or (not S.get("melhor") and not jogo.is_game_over()):
+                analisador.solicitar(jogo, "Estável v%s · %s" % (VERSAO, S["janela_titulo"] or "Tela inteira"))
                 inicial_publicado = True
             else:
                 extra = " · %d casa(s) ocluída(s)" % len(ocluidas) if ocluidas else ""
-                S["status"] = "Estável v4.2 · %s%s" % (S["janela_titulo"] or "Tela inteira", extra)
+                S["status"] = "Estável v%s · %s%s%s" % (VERSAO, S["janela_titulo"] or "Tela inteira", extra, extra_cap)
         else:
             falhas_sem_match += 1
-            if falhas_sem_match >= 4 and meio:
-                fen_lido = visao_v4.fen_de_grade(grade, bool(inv))
-                res_semear = meio.semear(
-                    fen_lido,
-                    [[(c[0], c[1]) if c else None for c in lin] for lin in grade],
-                    marcadas,
-                    bool(inv),
-                    chess,
-                )
-                if res_semear:
-                    jogo, nota = res_semear
-                    falhas_sem_match = 0
-                    CACHE.clear()
-                    analisar_e_publicar(motor, jogo, pre_mod, nota)
+            if sem_match_desde is None:
+                sem_match_desde = agora
+            sem_match_t = agora - sem_match_desde
+            if sem_match_t >= 1.8 and S["sinc"]:
+                S["sinc"] = False
+                if dest:
+                    dest.acordar()
+                log("Perdeu a sincronia (nota %.2f, %d ocluidas); destaque oculto ate resincronizar" % (nota, len(ocluidas)))
+            if (not S["sinc"] or sem_match_t >= 0.5) and meio:
+                lado_lido = meio.lado(grade)
+                if lado_lido is not None and inv != lado_lido:
+                    inv = S["inv"] = bool(lado_lido)
+                    log("Lado corrigido: %s embaixo" % ("pretas" if inv else "brancas"))
+                    fen_lido_chk = visao_v4.fen_de_grade(grade, bool(inv))
+                    xqs_atual = _xeques_sq(xeques, bool(inv))
+                res_semear = None
+                sc_semear = -999.0
+                ab_rs = rastreador_v4.sincronizar_abertura(grade, ocluidas, bool(inv), chess, xeques_sq=xqs_atual)
+                if ab_rs:
+                    res_semear = (ab_rs[0], ab_rs[1])
+                    sc_semear = ab_rs[2]
+                else:
+                    res_semear = meio.semear(fen_lido_chk, grade, marcadas, bool(inv), chess, jogo_ant=jogo, ocluidas=ocluidas, xeques_sq=xqs_atual)
+                    if res_semear:
+                        sc_semear = rastreador_v4._pontuar_tabuleiro(res_semear[0], grade, ocluidas, bool(inv))
+                nota_min = NOTA_MIN_SEMEAR if not inicial_publicado else 0.72
+                if res_semear and sc_semear >= nota_min:
+                    jb, nota_txt = res_semear
+                    epd_cand = jb.board_fen()
+                    if epd_cand == cand_semear:
+                        cand_semear_n += 1
+                    else:
+                        cand_semear = epd_cand
+                        cand_semear_n = 1
+                    if not inicial_publicado or not S["sinc"] or sc_semear >= 0.78 or cand_semear_n >= 2:
+                        jogo = jb
+                        falhas_sem_match = 0
+                        sem_match_desde = None
+                        cand_semear = None
+                        cand_semear_n = 0
+                        frames_estaveis = 0
+                        ultimo_lance_cand = None
+                        turno_incerto = (meio.vez_brancas(grade, marcadas) is None and not xqs_atual)
+                        CACHE.clear()
+                        S["sinc"] = True
+                        log("Ressincronizou (nota %.2f): %s" % (sc_semear, nota_txt))
+                        analisador.solicitar(jogo, nota_txt)
+                        inicial_publicado = True
+                else:
+                    cand_semear = None
+                    cand_semear_n = 0
+                    if agora - ultima_semente_log > 5.0:
+                        ultima_semente_log = agora
+                        log("Nao consegui sincronizar (nota %.2f, %d ocluidas). FEN lido: %s" % (nota, len(ocluidas), fen_lido_chk))
+                    if not S["sinc"]:
+                        S["status"] = "Sem sincronia com a partida (veja a aba Diagnóstico)%s" % extra_cap
+                        if agora - ultima_falha_img > 30.0:
+                            ultima_falha_img = agora
+                            try:
+                                if IMG["jpg"]:
+                                    with open(FALHA_JPG, "wb") as f:
+                                        f.write(IMG["jpg"])
+                            except Exception:
+                                pass
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+    except Exception:
+        log("ERRO FATAL:\n" + traceback.format_exc())
+        traceback.print_exc()
+        print("\nO programa parou por um erro. Os detalhes estao em log.txt (mesma pasta).")

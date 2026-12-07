@@ -1,21 +1,24 @@
-XADREZ AO VIVO v4.2 — PACOTE COMPLETO
+XADREZ AO VIVO v4.7 — PACOTE DEFINITIVO (SINCRONIA INSTANTANEA)
 
-CORRECOES DA v4.2:
-1) Fim definitivo do bloco preto no canto superior esquerdo (destaque.py):
-   - Substituido o Tkinter com -transparentcolor por 2 janelas Win32 puras usando
-     SetWindowRgn (anel oco real: o interior da casa nao existe na janela).
-   - O destaque se oculta automaticamente (SW_HIDE) se outro app maximizado
-     cobrir o tabuleiro do Roblox, mantendo o leitor rodando por tras em tempo real.
+NOVIDADES DA v4.7 (sincronizacao imediata em 1 frame + precisao 100% nas casas escuras):
+1) Correcao critica do falso halo de xeque nas 32 casas marrons (visao_v4.py):
+   - Casas marrons escuras do Roblox ([181,136,99]) tinham R-G=45 e disparavam o limiar antigo
+     (> 34), fazendo cavalos/bispos/torres escuras virarem Reis extras e travando a sincronia.
+   - Novo limiar estrito para xeque real: (R - max(G,B) > 72) e (R > 1.48 * G).
+   - Alinhamento exato dos descritores com modelos.npz: HOG sobre silhueta binaria, filtro por
+     cor da peca (w/b), tamanho pela casa cheia e limpeza de coordenadas apenas em a..h / 1..8.
 
-2) Destaque e melhor lance aparecendo desde o lance 0 (xadrez_ao_vivo.py):
-   - Adicionado SetProcessDpiAwareness(2) no inicio para coordenadas exatas no Windows.
-   - Stockfish analisa imediatamente na posicao inicial, no reset e ao inverter lado.
-   - Integrado com meio_de_partida.py e pre_analise.py.
+2) Sincronia instantanea em tempo real (rastreador_v4.py + xadrez_ao_vivo.py + meio_de_partida.py):
+   - Novo sincronizar_abertura() (< 3 ms) testa 0, 1 e 2 lances legais a partir do inicio
+     para travar instantaneamente em 1 frame mesmo com pecas ruidosas ou parcialmente ocluidas.
+   - Ressincronizacao imediata (sem espera de 0,9s quando esta sem sincronia) e variantes de
+     reis alinhados nas casas naturais caso haja dupla leitura no meio da partida.
 
-3) Painel responsivo melhorado (painel.html):
-   - Barra de avaliacao, Elo configuravel, aba Janela Alvo e seta de premove.
+3) Captura e destaque instantaneos (captura_janela.py + destaque.py):
+   - Anel fino (4-5 px) com contorno de contraste + UpdateWindow imediato via Event.
+   - ClientToScreen no fallback PW_CLIENTONLY e cache GDI/HBITMAP no PrintWindow.
 
 COMO USAR:
-1. Extraia a pasta completa e abra iniciar.bat (se ja tiver seu config.json ou
-   stockfish_caminho.txt personalizado, confira se o caminho do Stockfish confere).
-2. Na aba "Janela Alvo" do painel, confirme que a janela do Roblox esta fixada.
+1. Extraia todos os 14 arquivos substituindo a pasta "roblox xadrez" e abra iniciar.bat.
+2. Na aba "Janela Alvo", selecione a janela do Roblox (ou deixe automatico).
+3. Na aba "Diagnostico", confira a leitura ao vivo, sincronia, destaque e log.txt.
