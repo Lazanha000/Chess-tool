@@ -1,0 +1,5 @@
+﻿__pycache__/
+*.pyc
+*.log
+save.json
+save.json.bak
