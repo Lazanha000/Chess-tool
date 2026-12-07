@@ -1,0 +1,58 @@
+XADREZ AO VIVO v3.2  -  o que mudou e como atualizar
+
+COMO ATUALIZAR
+1. Feche TODAS as janelas pretas antigas do programa (e as abas do painel).
+2. Substitua a pasta "roblox xadrez" por esta (config.json, modelos.npz e save.json seguem valendo: não precisa calibrar de novo).
+3. Abra o iniciar.bat e escolha 1.
+
+O QUE MUDOU (em relação aos 3 problemas que você relatou)
+
+1) Voltava para a partida anterior
+- O partida.pgn velho não aparece mais no painel ao abrir. Ele só volta se a TELA confirmar que é a mesma partida
+  (por exemplo, você apertou Emergência no meio do jogo: a posição da tela bate com o arquivo e o histórico volta).
+- Se a tela mostra partida nova (posição inicial) ou uma posição que não bate, o arquivo velho é descartado.
+- O partida.pgn agora é gravado já na ressincronização e na partida nova, e apagado quando começa uma partida nova.
+- Sem tabuleiro na tela (lobby), o painel mostra uma partida vazia, não a velha.
+
+2) Lado (brancas/pretas) errado depois de reabrir
+- O lado salvo no save.json NÃO é mais aplicado ao abrir. O lado vem da tela: posição inicial, partida salva confirmada pela tela, ou o palpite
+  (que continua pedindo conferência). O que você clica no painel continua salvo, mas só como registro.
+- Se a leitura não é reconhecida e, lida do outro lado, a tela faz sentido, o programa troca o lado sozinho e anota "LADO CORRIGIDO" no diagnostico.log.
+- Ao recomeçar de uma posição no meio da partida, o programa recusa uma posição "de cabeça para baixo" (peões brancos bem mais avançados que os pretos).
+
+3) Parava de ler / a marcação sumia
+- Visão: o limite de "peça branca" agora é medido em cada casa a partir da cor do fundo dela. Antes ficava a 3 pontos de confundir o roxo do último
+  lance com uma peça branca (a casa roxa virava "torre fantasma").
+- Leitura travada: se o programa vê o tabuleiro mas nenhuma leitura fica estável por 8 s, ele anota no diagnostico.log (com as casas que oscilam e uma
+  foto falha_N.png), a bolinha "Tela" fica vermelha e o painel avisa. Aos 20 s ele tenta se recuperar sozinho (reabre a captura e procura o tabuleiro).
+- Posição repetida: o programa fica no fim da partida em vez de voltar para um lance antigo, e o partida.pgn é sempre regravado.
+- A tolerância de casas lidas erradas ao achar o lance baixou de 2 para 1 (menos risco de registrar um lance que não aconteceu).
+- Destaque: se estiver ligado nas suas escolhas e estiver desligado, o programa tenta ligar de novo a cada 30 s. O autoteste agora pisca o quadrado numa
+  casa VAZIA (peça se mexendo não dá mais falha falsa) e confere com o Windows se a janela está mesmo visível no lugar do tabuleiro.
+  A bolinha "Marcação" fica vermelha se o Windows disser que a janela não está no lugar.
+- O destaque.log nunca é apagado ao reiniciar: cada abertura entra com um separador "nova sessao".
+
+SE TRAVAR DE NOVO (antes de apertar Emergência, se der)
+- Copie desta pasta: diagnostico.log, destaque.log, partida.pgn e as falha_*.png. Procure por: SEM LEITURA ESTAVEL, LEITURA IMPOSSIVEL,
+  NAO RECONHECIDA, LADO CORRIGIDO, PARTIDA RETOMADA, janela NAO ESTA NO LUGAR, SUA VEZ SEM MARCA.
+- Se puder, um print do Roblox com uma peça selecionada e um com o último lance numa casa ESCURA.
+- Diga se joga em janela, tela cheia sem borda ou tela cheia, em quantos monitores, e se usa HDR/Auto HDR.
+
+O QUE FOI TESTADO E O QUE NÃO FOI
+- Testado (nas suas imagens captura.png e calibracao.png, sem o Windows): a nova leitura de peças dá o mesmo resultado nas casas normais e acerta quando
+  o roxo do último lance aparece em 4 casas, em várias intensidades (a versão 3.1 errava de 40% a 90%). Reduzir a saturação em até 30% continua certo.
+  Também testado: a checagem de "posição girada" e a sintaxe de todos os arquivos.
+- NÃO testado: nada que dependa do Windows, do Roblox ou do Stockfish (o contorno na tela, o autoteste, a checagem da janela, o painel funcionando de
+  verdade). A lógica de partida (retomar o arquivo, trocar o lado, posição repetida) foi escrita sem a biblioteca python-chess disponível no meu ambiente,
+  então ela só foi conferida lendo o código. Jogue uma partida inteira e outra reabrindo no meio (Emergência) antes de confiar.
+- Limite conhecido: se o brilho da imagem do Roblox subir uns 12 pontos (de 255) ou mais, a leitura de bispo/cavalo pode errar. Isso não foi corrigido.
+
+------------------------------------------------------------
+v3.4 - CORRECAO DO ERRO "LEITURA IMPOSSIVEL" (rei com cartola)
+CAUSA: o rei com cartola vermelha (cosmetico do Roblox) tem outra silhueta; era lido como torre/dama (ex.: RNBRQBNR), a leitura virava
+"impossivel" e o programa parava de acompanhar. A cartola tambem invadia a casa de cima e criava uma peca fantasma.
+O QUE MUDOU: (1) a faixa vermelha da cartola identifica o rei com certeza; (2) a parte da cartola que sobe para a casa de cima e apagada
+(se havia peca escondida atras dela, usa a partida conhecida); (3) "pecas" que nao parecem nenhuma peca (faixa "Watching ... vs ...", icone
+do olho) viram casa vazia; (4) se mesmo assim a contagem de reis vier errada, o programa escolhe como rei a casa com melhor nota de rei.
+TESTADO nas suas capturas falha_1/2/3/7: todas leem certo agora. NAO TESTADO: no Windows/Roblox de verdade. Troque so xadrez_ao_vivo.py
+(config, modelos e save continuam valendo). Se a posicao inicial do Roblox mostrar a torre a8 sumida por um instante, isso e do jogo.

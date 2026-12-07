@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Xadrez ao vivo</title>
+<style>
+:root{--t:min(82vh,64vw);--bg:#f3f5f7;--pn:#fff;--tx:#1b2430;--mu:#66717f;--ln:#d8dee5;--luz:#e4eaee;--esc:#7f95a4;--ac:#e08a00}
+@media (prefers-color-scheme:dark){:root{--bg:#12161b;--pn:#1b2027;--tx:#e6e9ed;--mu:#8d98a5;--ln:#2b323b;--luz:#dbe3e8;--esc:#6b8191;--ac:#f2a93b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 "Segoe UI",system-ui,sans-serif;display:flex;flex-wrap:wrap;gap:20px;padding:18px;align-items:flex-start}
+#quadro{display:flex;gap:10px}
+#barra{width:14px;height:var(--t);background:#1b2430;border-radius:3px;position:relative;overflow:hidden;border:1px solid var(--ln)}
+#barra i{position:absolute;left:0;right:0;bottom:0;background:#f4f6f8;transition:height .35s}
+#tab{width:var(--t);height:var(--t);display:block;border-radius:4px}
+aside{width:min(340px,100%);background:var(--pn);border:1px solid var(--ln);border-radius:8px;padding:16px;display:grid;gap:14px}
+h2{margin:0;font-size:13px;font-weight:600;color:var(--mu)}
+.grande{font-size:30px;font-weight:700;letter-spacing:-.01em}
+.linha{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+#rot{font-weight:600}
+.melhor,.bom{color:#2e9d5b}.imprecisao{color:#c78a00}.erro{color:#d9650d}.blunder{color:#d6342c}
+#lances{max-height:34vh;overflow:auto;display:grid;grid-template-columns:2.2em 1fr 1fr;gap:2px 8px;font-variant-numeric:tabular-nums}
+#lances b{color:var(--mu);font-weight:400}#lances span.at{background:var(--ac);color:#111;border-radius:3px;padding:0 4px}
+label{display:flex;gap:10px;align-items:center;color:var(--mu)}
+input[type=range]{flex:1;accent-color:var(--ac)}
+#st{color:var(--mu);font-size:13px}
+#lado{display:flex;gap:8px;margin-top:6px}
+#lado button{flex:1;padding:12px;font:inherit;font-weight:600;color:var(--tx);background:var(--bg);border:1px solid var(--ln);border-radius:6px;cursor:pointer}
+#lado button.on{background:var(--ac);border-color:var(--ac);color:#111}
+#lado button:focus-visible,#rs:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+#rs{width:100%;margin-top:8px;padding:10px;font:inherit;font-weight:600;color:var(--tx);background:transparent;border:1px solid var(--ln);border-radius:6px;cursor:pointer}
+#rs:hover{border-color:var(--ac)}
+#em{width:100%;padding:12px;font:inherit;font-weight:700;color:#fff;background:#b3261e;border:2px solid #b3261e;border-radius:6px;cursor:pointer}
+#em:hover{background:#8f1d17;border-color:#8f1d17}
+#em:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+#em.alerta{animation:pisca 1s infinite}
+@keyframes pisca{50%{box-shadow:0 0 0 6px rgba(179,38,30,.35)}}
+#emt{color:#d6342c;font-size:13px;margin-top:6px;min-height:1em}
+.dica{color:var(--mu);font-size:13px;margin-top:6px}
+#saude{display:flex;gap:6px;flex-wrap:wrap}
+#saude span{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border:1px solid var(--ln);border-radius:99px;font-size:12px;color:var(--mu)}
+#saude i{width:9px;height:9px;border-radius:50%;background:#8d98a5;display:inline-block}
+#saude .ok i{background:#2e9d5b}#saude .aviso i{background:#e0a100}#saude .erro i{background:#d6342c}
+#aviso{color:#b3261e;font-size:13px}
+</style>
+</head>
+<body>
+<div id="quadro"><div id="barra"><i id="bi" style="height:50%"></i></div><svg id="tab" viewBox="0 0 800 800"></svg></div>
+<aside>
+  <div><button id="em">EMERGÊNCIA: reiniciar o programa</button><div id="emt"></div></div>
+  <div><div id="saude"><span id="h1" title="O Stockfish respondeu à última análise?"><i></i>Stockfish</span><span id="h2" title="O tabuleiro do Roblox está sendo achado e lido?"><i></i>Tela</span><span id="h3" title="O contorno verde/laranja (ou vermelho) está aparecendo no Roblox?"><i></i>Marcação</span></div><div id="aviso"></div></div>
+  <div><h2>Melhor jogada</h2><div class="linha"><span class="grande" id="mj">–</span><span id="av" class="grande" style="font-size:20px;color:var(--mu)"></span></div><div id="pv" style="color:var(--mu)"></div></div>
+  <div><h2>Último lance</h2><div class="linha"><span id="ul">–</span><span id="rot"></span></div></div>
+  <div><h2>Partida</h2><div id="lances"></div></div>
+  <div class="dica">Para mover pelo painel: clique na peça e depois na casa de destino.</div>
+  <label>Força do motor <input id="elo" type="range" min="1320" max="3190" step="10"><b id="elov"></b></label>
+  <label>Tamanho <input id="sz" type="range" min="240" max="1400" step="10"></label>
+  <div><label><input type="checkbox" id="dest"> Destacar no Roblox o lance (de onde e para onde)</label><div class="dica" id="destm"></div></div>
+  <div><label><input type="checkbox" id="pm"> Mostrar em vermelho o lance adiantado (na vez do adversário)</label></div>
+  <div class="dica" id="sv">Suas configurações (força, destaque, lado, tamanho) ficam salvas sozinhas no save.json.</div>
+  <div><h2>Você joga de (peças embaixo na tela)</h2><div id="lado"><button data-v="b">Brancas</button><button data-v="p">Pretas</button></div><button id="rs">Nova partida (zerar)</button><div class="dica">Normalmente não precisa: o programa percebe sozinho quando começa uma partida nova e quem está embaixo. Use se algo travar.</div></div>
+  <div id="st">Aguardando o script…</div>
+</aside>
+<script>
+const G={k:"♚",q:"♛",r:"♜",b:"♝",n:"♞",p:"♟"},R={melhor:"Melhor jogada",bom:"Bom lance",imprecisao:"Imprecisão",erro:"Erro",blunder:"Erro grave"};
+const $=i=>document.getElementById(i),tab=$("tab");let E=null,sel=null;
+const NS="http://www.w3.org/2000/svg";
+function el(n,a,t){const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(t!=null)e.textContent=t;tab.appendChild(e);return e}
+function xy(sq,f){const c=sq.charCodeAt(0)-97,r=+sq[1]-1;return f?[(7-c)*100+50,r*100+50]:[c*100+50,(7-r)*100+50]}
+function desenhar(){
+  if(!E||!E.fen)return;const f=E.inv===true;tab.innerHTML="";
+  const css=getComputedStyle(document.documentElement),luz=css.getPropertyValue("--luz"),esc=css.getPropertyValue("--esc"),ac=css.getPropertyValue("--ac");
+  for(let c=0;c<8;c++)for(let r=0;r<8;r++)el("rect",{x:c*100,y:r*100,width:100,height:100,fill:(c+r)%2?esc:luz});
+  if(E.ult)for(const s of [E.ult.slice(0,2),E.ult.slice(2,4)]){const [x,y]=xy(s,f);el("rect",{x:x-50,y:y-50,width:100,height:100,fill:ac,opacity:.4})}
+  if(sel){const [x,y]=xy(sel,f);el("rect",{x:x-47,y:y-47,width:94,height:94,fill:"none",stroke:ac,"stroke-width":6})}
+  for(let i=0;i<8;i++){const l=f?7-i:i,n=f?i+1:8-i;
+    el("text",{x:i*100+88,y:794,"font-size":16,"text-anchor":"end",fill:i%2?luz:esc},"abcdefgh"[l]);
+    el("text",{x:6,y:i*100+20,"font-size":16,fill:i%2?esc:luz},n)}
+  if(E.melhor){const [x1,y1]=xy(E.melhor.slice(0,2),f),[x2,y2]=xy(E.melhor.slice(2,4),f),d=Math.hypot(x2-x1,y2-y1),ux=(x2-x1)/d,uy=(y2-y1)/d;
+    el("line",{x1,y1,x2:x2-ux*34,y2:y2-uy*34,stroke:ac,"stroke-width":18,"stroke-linecap":"round",opacity:.9});
+    el("polygon",{points:`${x2},${y2} ${x2-ux*48-uy*30},${y2-uy*48+ux*30} ${x2-ux*48+uy*30},${y2-uy*48-ux*30}`,fill:ac,opacity:.9})}
+  if(E.pre&&E.inv!=null&&(E.fen.split(" ")[1]=="w")===(E.inv===true)){ // vez do adversário: seu lance adiantado (premove), em vermelho
+    const [x1,y1]=xy(E.pre.slice(0,2),f),[x2,y2]=xy(E.pre.slice(2,4),f),d=Math.hypot(x2-x1,y2-y1),ux=(x2-x1)/d,uy=(y2-y1)/d,vm="#e5232b";
+    el("line",{x1,y1,x2:x2-ux*30,y2:y2-uy*30,stroke:vm,"stroke-width":14,"stroke-linecap":"round",opacity:.9});
+    el("polygon",{points:`${x2},${y2} ${x2-ux*42-uy*26},${y2-uy*42+ux*26} ${x2-ux*42+uy*26},${y2-uy*42-ux*26}`,fill:vm,opacity:.9})}
+  let r=0,c=0;
+  for(const ch of E.fen.split(" ")[0]){
+    if(ch=="/"){r++;c=0}else if(/\d/.test(ch))c+=+ch;else{
+      const br=ch==ch.toUpperCase(),[x,y]=f?[(7-c)*100+50,(7-r)*100+50]:[c*100+50,r*100+50];
+      el("text",{x,y:y+30,"font-size":88,"text-anchor":"middle","font-family":"'Segoe UI Symbol','DejaVu Sans',sans-serif",
+        fill:br?"#fff":"#10151b",stroke:br?"#10151b":"#fff","stroke-width":br?3:1.5,"paint-order":"stroke"},G[ch.toLowerCase()]+"\uFE0E");c++}}
+}
+function painel(){
+  const el_=$("elo");if(E.elo_min&&document.activeElement!==el_){el_.min=E.elo_min;el_.max=E.elo_max;el_.value=E.elo;$("elov").textContent=E.elo>=E.elo_max?"Máx":E.elo}
+  document.querySelectorAll("#lado button").forEach(b=>b.classList.toggle("on",E.inv!=null&&(b.dataset.v=="p")==E.inv));
+  $("mj").textContent=E.melhor_san||"–";$("av").textContent=E.av||"";$("pv").textContent=E.pv?E.pv.join("  "):"";
+  const n=E.cur,sans=E.sans;$("ul").textContent=n?`${Math.ceil(n/2)}${n%2?".":"…"} ${sans[n-1]}`:"–";
+  const rt=$("rot");rt.textContent=E.rotulo?R[E.rotulo]+(E.rotulo!="melhor"&&E.melhor_antes?` (melhor: ${E.melhor_antes})`:""):"";rt.className=E.rotulo||"";
+  let h="";for(let i=0;i<sans.length;i+=2){h+=`<b>${i/2+1}.</b>`;for(const j of [i,i+1])h+=sans[j]?`<span class="${j==n-1?"at":""}">${sans[j]}</span>`:"<span></span>"}
+  $("lances").innerHTML=h;$("st").textContent=E.status+(E.leitura?"  Leitura da tela: "+E.leitura:"")+(E.nota&&!E.total?"  ·  "+E.nota:"")+(E.reinicios?`  ·  reiniciou ${E.reinicios}x`:"")+(E.versao?`  ·  v${E.versao}`:"");
+  const pr=E.travado>0||E.leitura_instavel>0||/^Erro|não reconhecida/.test(E.status||"");$("em").classList.toggle("alerta",pr);
+  $("emt").textContent=E.travado>0?`O programa parou de responder há ${E.travado}s. Clique em Emergência.`:E.leitura_instavel>0?`Vejo o tabuleiro, mas a leitura não estabiliza há ${E.leitura_instavel}s. O programa tenta se recuperar sozinho; se não voltar, clique em Emergência.`:pr?"Algo não está certo? Clique em Emergência.":"";
+  $("bi").style.height=(50+50*Math.tanh((E.cp||0)/400))+"%";
+  const ch=(id,cls,tx)=>{const e=$(id);e.className=cls;e.title=tx||e.title};
+  ch("h1",E.motor_ok===false||E.travado>0?"erro":"ok",E.motor_ok===false?"O Stockfish falhou e está sendo reaberto.":"Stockfish respondendo"+(E.motor_ms!=null?` (última análise: ${E.motor_ms} ms)`:"")+(E.motor_reinicios?` · reaberto ${E.motor_reinicios}x`:""));
+  ch("h2",E.tela_ok&&E.leitura_instavel>0?"erro":E.tela_ok?"ok":"aviso",E.tela_ok&&E.leitura_instavel>0?`Vejo o tabuleiro, mas a leitura não estabiliza há ${E.leitura_instavel}s (algo na tela oscila). Veja o diagnostico.log.`:E.tela_ok?"Tabuleiro achado e lido agora.":"Não estou vendo o tabuleiro agora (coberto, minimizado ou em outra tela?).");
+  ch("h3",!E.dest?"":E.dest_real===false?"erro":E.dest_vis?"ok":"aviso",!E.dest?"Destaque desligado.":E.dest_real===false?"O programa quer mostrar o contorno, mas o Windows diz que a janela NÃO está visível no lugar do tabuleiro (jogo em tela cheia exclusiva?).":E.dest_vis==="l"?"Contorno verde/laranja aparecendo no Roblox.":E.dest_vis==="p"?"Lance adiantado (vermelho) aparecendo no Roblox.":"Ligado. Nenhum contorno agora: não é a sua vez ou o lance ainda está sendo calculado.");
+  $("aviso").textContent=E.aviso||"";
+  const pm=$("pm");if(document.activeElement!==pm)pm.checked=E.premove!==false;
+  $("sv").textContent="Suas configurações (força, destaque, lado, tamanho) ficam salvas sozinhas no save.json"+(E.salvo_em?` · última gravação às ${E.salvo_em}`:".");
+  if(E.tamanho&&!painel.tam){painel.tam=1;document.documentElement.style.setProperty("--t",E.tamanho+"px");$("sz").value=E.tamanho}
+  const dd=$("dest"),espera=Date.now()<pend;dd.disabled=E.dest_ok===false;if(!espera)dd.checked=!!E.dest;
+  $("destm").textContent=espera?"Testando… (um quadrado verde pisca no tabuleiro por meio segundo)":E.dest_msg||(E.dest?"Ligado. Na sua vez: verde = de onde, laranja = para onde. Na vez do adversário: vermelho = seu lance adiantado (premove).":"")
+}
+let pend=0;
+let sem=0; // desde quando o programa não responde (reinício automático em andamento)
+async function ciclo(){
+  try{
+    const j=await (await fetch("/estado",{cache:"no-store"})).text();
+    sem=0;
+    if(j!=ciclo.u){ciclo.u=j;E=JSON.parse(j);sel=null;painel();desenhar()}
+    setTimeout(ciclo,60)
+  }catch(e){
+    if(!sem)sem=Date.now();const s=Math.round((Date.now()-sem)/1000);
+    $("st").textContent=s<45?`Reconectando ao programa… (${s}s). Ele reinicia sozinho, não precisa fazer nada.`:"O programa não voltou. Feche a janela preta e abra o iniciar.bat de novo.";
+    setTimeout(ciclo,500)
+  }
+}
+$("elo").oninput=e=>{const v=+e.target.value;$("elov").textContent=v>=+e.target.max?"Máx":v};
+$("elo").onchange=e=>{fetch("/elo?"+e.target.value)};
+$("sz").oninput=e=>{document.documentElement.style.setProperty("--t",e.target.value+"px")};
+$("sz").onchange=e=>{painel.tam=1;fetch("/tamanho?"+e.target.value)};
+$("pm").onchange=e=>{fetch("/premove?"+(e.target.checked?1:0))};
+document.querySelectorAll("#lado button").forEach(b=>b.onclick=()=>{fetch("/lado?"+b.dataset.v);if(E){E.inv=b.dataset.v=="p";painel();desenhar()}});
+$("sz").value=Math.min(innerHeight*.82,innerWidth*.64);
+matchMedia("(prefers-color-scheme:dark)").onchange=desenhar;
+$("rs").onclick=()=>{fetch("/reset")};
+$("em").onclick=()=>{fetch("/emergencia").catch(()=>{});$("emt").textContent="Reiniciando o programa inteiro… leva uns 5 segundos. Esta página reconecta sozinha."};
+$("dest").onchange=e=>{fetch("/destaque?"+(e.target.checked?1:0));if(e.target.checked){pend=Date.now()+4000;$("destm").textContent="Testando…";setTimeout(()=>{if(E)painel()},4200)}};
+tab.onclick=ev=>{if(!E||!E.fen)return;const r=tab.getBoundingClientRect(),f=E.inv===true,
+  c=Math.min(7,Math.floor((ev.clientX-r.left)/r.width*8)),k=Math.min(7,Math.floor((ev.clientY-r.top)/r.height*8)),
+  sq="abcdefgh"[f?7-c:c]+(f?k+1:8-k);
+  if(sel&&sel!=sq){fetch("/lance?"+sel+sq);sel=null}else sel=sel==sq?null:sq;desenhar()};
+ciclo();
+</script>
+</body>
+</html>
