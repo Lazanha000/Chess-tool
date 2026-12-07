@@ -1,10 +1,4 @@
-"""rastreador_v4.py - Rastreador Bayesiano por Lances Legais e Oclusao v4.0.
-
-Elimina definitivamente erros como:
-- SEM LEITURA ESTAVEL / LEITURA IMPOSSIVEL quando popups (WhatsApp) ou UI do Roblox cobrem 1..12 casas;
-- Lances perdidos ou falsos durante animacoes de arraste;
-- Perda de sincronismo apos checagem de xeque ou escurecimento de borda.
-"""
+"""rastreador_v4.py - Rastreador Bayesiano por Lances Legais e Oclusao v4.1."""
 
 from __future__ import annotations
 
@@ -43,10 +37,6 @@ def _pontuar_tabuleiro(board, grade_lida, ocluidas: set, inv: bool) -> float:
 
 
 def reconciliar_lance(jogo, grade_lida, ocluidas: set, inv: bool, chess_mod):
-    """Avalia a posicao atual + todos os lances legais de 1 ply (e 2 plies se necessario)
-    ignorando casas ocluidas. Devolve ('igual', None, score), ('lance', move, score),
-    ('duplo', [m1, m2], score) ou ('nenhum', None, score).
-    """
     if len(ocluidas) > 20:
         return "nenhum", None, -1.0
 
@@ -63,7 +53,6 @@ def reconciliar_lance(jogo, grade_lida, ocluidas: set, inv: bool, chess_mod):
     if melhor[2] >= 0.86:
         return melhor
 
-    # Fallback de 2 lances caso um frame tenha sido pulado durante jogada ultra-rapida
     melhor_2 = melhor
     for mv1 in jogo.legal_moves:
         jogo.push(mv1)

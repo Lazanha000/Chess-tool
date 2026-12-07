@@ -1,15 +1,8 @@
-"""destaque.py v4.0 - Sobreposicao Win32 transparente e anti-cintilacao.
-
-Melhorias v4.0:
-- WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW para nunca roubar foco do Roblox;
-- Redesenho apenas em alteracao real de coordenadas/lance;
-- DPI Per-Monitor v2 seguro no Windows 10/11.
-"""
+"""destaque.py v4.1 - Sobreposicao Win32 transparente e anti-cintilacao."""
 
 import ctypes
 from ctypes import wintypes
 import threading
-import time
 import tkinter as tk
 
 CHAVE = "#010203"
@@ -56,6 +49,10 @@ class Destaque:
         self._stop = threading.Event()
         self._ult_desenho = None
 
+    def atualizar_regiao(self, reg: dict):
+        self.reg = dict(reg)
+        self._ult_desenho = None
+
     def ligar(self, reg: dict, _tela=None, _vazia=None):
         self.reg = dict(reg)
         self.ativo = True
@@ -94,7 +91,7 @@ class Destaque:
                 return
             try:
                 if self.ativo and self.reg:
-                    rg = self.reg
+                    rg = dict(self.reg)
                     fen = self.S.get("fen")
                     inv = self.S.get("inv")
                     melhor = self.S.get("melhor")
@@ -109,14 +106,14 @@ class Destaque:
                         if mv_uci and len(mv_uci) >= 4:
                             orig = (ord(mv_uci[0]) - 97) + (int(mv_uci[1]) - 1) * 8
                             dest = (ord(mv_uci[2]) - 97) + (int(mv_uci[3]) - 1) * 8
-                            alvo = (orig, dest, bool(inv), eh_pre)
+                            alvo = (orig, dest, bool(inv), eh_pre, rg["left"], rg["top"], rg["width"])
 
                     if alvo != self._ult_desenho:
                         self._ult_desenho = alvo
                         cv.delete("all")
                         if alvo:
                             root.geometry("%dx%d+%d+%d" % (rg["width"], rg["height"], rg["left"], rg["top"]))
-                            o_sq, d_sq, inv_f, is_p = alvo
+                            o_sq, d_sq, inv_f, is_p, _, _, _ = alvo
                             ox, oy, ow, oh = retangulo_casa(rg, o_sq, inv_f)
                             dx, dy, dw, dh = retangulo_casa(rg, d_sq, inv_f)
                             desenhar_anel(ox - rg["left"], oy - rg["top"], ow, oh, COR_PRE if is_p else COR_ORIGEM)

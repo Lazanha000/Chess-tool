@@ -1,11 +1,11 @@
-"""visao_v4.py - Pipeline de Visao Computacional Resiliente v4.0 para Xadrez ao Vivo.
+"""visao_v4.py - Pipeline de Visao Computacional Resiliente v4.1 para Xadrez ao Vivo.
 
-Substitui limiares fixos de cor e silhueta binaria pura por:
-1. Aprendizado dinamico da paleta do tabuleiro (imune a HDR, brilho +12..+80 e temas);
-2. Deteccao de oclusao por casa (popups externos como WhatsApp, barras do Roblox);
-3. Supressao de anel vermelho de xeque e pontos de lance legal;
-4. Gate anti-arraste (descarta frames com peca flutuante/fantasma);
-5. Classificador multifatorial HOG (4x4x8) + silhueta L2 + perfil vertical usando modelos.npz existente.
+Inclui:
+1. Localizacao automatica do tabuleiro dentro da janela capturada (achar_tabuleiro_v4);
+2. Aprendizado dinamico da paleta do tabuleiro (imune a HDR, brilho +12..+80 e temas);
+3. Deteccao de oclusao por casa (popups internos/externos);
+4. Supressao de anel vermelho de xeque e pontos de lance legal;
+5. Gate anti-arraste + classificador multifatorial HOG (4x4x8) + silhueta L2 + perfil vertical.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ def _descritor_silhueta(mask32: np.ndarray, sigma: float = 1.2) -> np.ndarray:
 
 
 def preparar_modelos_v4(pac_mod: dict) -> dict:
-    """Converte o dicionario de modelos.npz (32x32 booleanos) para o pacote multifatorial v4.0."""
+    """Converte o dicionario de modelos.npz (32x32 booleanos) para o pacote multifatorial v4."""
     tm_sil, tm_hog, ts_tam, tv_prof, tk_tipo = [], [], [], [], []
     for k, lista in pac_mod.items():
         tipo = k[1]
@@ -109,7 +109,7 @@ def aprender_paleta(img: np.ndarray):
 
 
 def tabuleiro_ok_v4(img: np.ndarray) -> bool:
-    """Verifica tabuleiro pela alternancia adaptativa de luminancia nos cantos (tolera brilho/HDR e oclusoes)."""
+    """Verifica tabuleiro pela alternancia adaptativa de luminancia nos cantos."""
     h, w = img.shape[:2]
     if h < 100 or w < 100:
         return False
@@ -130,14 +130,51 @@ def tabuleiro_ok_v4(img: np.ndarray) -> bool:
     return certos >= 40
 
 
-def ler_casas_v4(img: np.ndarray, modelos_v4: dict, lim: float):
-    """Analisa as 64 casas retornando:
-    - grade[r][c]: None ou (tipo, eh_branca, confianca)
-    - ocluidas: set((r, c)) de casas cobertas por popups/UI
-    - xeques: set((r, c)) de casas com halo vermelho de xeque
-    - transitorio: bool (True se houver peca arrastada/fantasma)
-    - marcadas: list((r, c)) casas com destaque roxo do ultimo lance
+def achar_tabuleiro_v4(img_janela: np.ndarray):
+    """Localiza o quadrado exato (x, y, lado) do tabuleiro dentro de uma imagem de janela inteira,
+    usando periodicidade de gradientes (independe de cor fixa de tema ou HDR).
     """
+    h, w = img_janela.shape[:2]
+    if h < 180 or w < 180:
+        return None
+    gray = cv2.cvtColor(img_janela, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gx = np.abs(np.diff(gray, axis=1, prepend=gray[:, :1]))
+    gy = np.abs(np.diff(gray, axis=0, prepend=gray[:1, :]))
+    prof_x = np.where(gx > 12, gx, 0).sum(axis=0)
+    prof_y = np.where(gy > 12, gy, 0).sum(axis=1)
+
+    min_sq = max(24, min(h, w) // 26)
+    max_sq = min(180, min(h, w) // 8)
+
+    def melhor_eixo(prof, comp):
+        best = None
+        for passo in np.arange(min_sq, max_sq + 0.1, 0.5):
+            idx = np.rint(np.arange(comp - int(8 * passo))[:, None] + np.arange(1, 8)[None, :] * passo).astype(int)
+            if idx.size == 0:
+                continue
+            vals = prof[np.clip(idx, 0, comp - 1)]
+            nota = vals.sum(axis=1) * 0.6 + vals.min(axis=1) * 2.5
+            i = int(nota.argmax())
+            if best is None or nota[i] > best[0]:
+                best = (float(nota[i]), float(i), float(passo))
+        return best
+
+    bx = melhor_eixo(prof_x, w)
+    by = melhor_eixo(prof_y, h)
+    if not bx or not by:
+        return None
+    t = (bx[2] + by[2]) / 2.0
+    x, y, lado = int(round(bx[1])), int(round(by[1])), int(round(8 * t))
+    if x < 0 or y < 0 or x + lado > w or y + lado > h:
+        return None
+    rec = img_janela[y:y + lado, x:x + lado]
+    if not tabuleiro_ok_v4(rec):
+        return None
+    return x, y, lado
+
+
+def ler_casas_v4(img: np.ndarray, modelos_v4: dict, lim: float):
+    """Analisa as 64 casas com mascara de oclusao, limpeza de xeque e classificador HOG+silhueta."""
     h, w = img.shape[:2]
     ys = np.round(np.linspace(0, h, 9)).astype(int)
     xs = np.round(np.linspace(0, w, 9)).astype(int)
@@ -184,7 +221,6 @@ def ler_casas_v4(img: np.ndarray, modelos_v4: dict, lim: float):
             miolo = cel[my:ch_sq - my, mx:cw_sq - mx]
             mh, mw = miolo.shape[:2]
 
-            # Mascara anel vermelho de xeque (BGR: canal 2 = R)
             vermelho = miolo[..., 2].astype(np.int16) - np.maximum(miolo[..., 0], miolo[..., 1]).astype(np.int16)
             halo_xeque = vermelho > 36
             if int(halo_xeque.sum()) > int(mh * mw * 0.07):
@@ -202,7 +238,6 @@ def ler_casas_v4(img: np.ndarray, modelos_v4: dict, lim: float):
             contraste = (diff_bg > (26.0 if escurecida else 38.0)) & (~halo_xeque)
 
             mk = ((traco_escuro | corpo_claro | contraste) * 255).astype(np.uint8)
-            # Limpa cantos das coordenadas (a-h / 1-8)
             mk[int(mh * 0.78):, int(mw * 0.80):] = 0
             mk[:int(mh * 0.22), :int(mw * 0.16)] = 0
             mk = cv2.morphologyEx(mk, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
@@ -220,11 +255,9 @@ def ler_casas_v4(img: np.ndarray, modelos_v4: dict, lim: float):
             cy = (y0 + y1) / (2.0 * mh)
             mean_diff = float(diff_bg[mk > 0].mean())
 
-            # Ponto de lance legal no centro da casa
             if fg_ratio < 0.065 and rel_w < 0.34 and rel_h < 0.34 and abs(cx - 0.5) < 0.16 and abs(cy - 0.5) < 0.16 and mean_diff < 62.0:
                 continue
 
-            # Arraste / peca fantasma atravessando bordas
             if fg_ratio > 0.12 and ((y0 <= 1 and y1 >= mh - 2) or (rel_h > 0.92 and rel_w > 0.78)):
                 transitorio = True
                 continue
@@ -262,7 +295,6 @@ def ler_casas_v4(img: np.ndarray, modelos_v4: dict, lim: float):
                     ocluidas.add((r, c))
                 continue
 
-            # Determina cor da peca pelo miolo normalizado
             iy0, iy1 = y0 + int(bh * 0.25), max(y0 + int(bh * 0.25) + 1, y1 - int(bh * 0.15))
             ix0, ix1 = x0 + int(bw * 0.25), max(x0 + int(bw * 0.25) + 1, x1 - int(bw * 0.25))
             miolo_fg = mk[iy0:iy1, ix0:ix1] > 0

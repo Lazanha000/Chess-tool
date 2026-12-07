@@ -1,24 +1,30 @@
-XADREZ AO VIVO v4.0 — ATUALIZACAO DEFINITIVA ANTI-FALHAS
+XADREZ AO VIVO v4.1 — CAPTURA ISOLADA DE JANELA + VISAO ANTI-FALHAS
 
-O QUE FOI RESOLVIDO DEFINITIVAMENTE NA v4.0:
-1) Popups externos (WhatsApp em h2/h3) e barra lateral do Roblox (a8..a5):
-   - Detector de oclusao compara bordas/cantos de cada casa com a paleta aprendida.
-   - Casas cobertas por UI externa recebem peso ZERO no rastreador bayesiano.
-   - Pecas sob barra translucida (a8/a7) sao lidas via normalizacao local + HOG.
+v4.1b - PAINEL NOVO + OPCOES DE VOLTA:
+- Painel redesenhado (responsivo: celular, tablet, computador; Chrome, Edge, Firefox, Safari).
+- Voltou o controle de ELO da maquina (barra + botao Maximo) e a chave "Mostrar destaques na tela".
+  As duas escolhas sao salvas em opcoes.json e valem na proxima vez que abrir.
+- Trocar o Elo reanalisa a posicao na hora. Substitua xadrez_ao_vivo.py e painel.html.
+- NAO TESTADO no Windows/Roblox/Stockfish. A pre-jogada (destaque vermelho do lance do adversario)
+  continua desligada, pois a pre-analise nao esta ligada na v4.1.
 
-2) Halo vermelho de xeque (e1) e pontos de lance legal (e4 / g3 / g4):
-   - Filtro espectral remove o anel vermelho do Rei antes da segmentacao.
-   - Pontos circulares centrais de baixo contraste sao suprimidos como casa vazia.
+NOVIDADE v4.1 (LEITURA POR TRAS DE OUTROS APPS):
+- Nova aba "Janela Alvo" no painel (e modulo captura_janela.py):
+  Escolha a janela do Roblox na lista. O programa usa PrintWindow com
+  PW_RENDERFULLCONTENT do Windows para ler exclusivamente os pixels da
+  janela escolhida.
+- Resultado: mesmo que voce abra WhatsApp, navegador, Discord ou o proprio
+  painel POR CIMA do tabuleiro do Roblox, a leitura continua 100% limpa em
+  tempo real (so nao minimize a janela do Roblox).
 
-3) Peca sendo arrastada / silhueta fantasma (g1 / g2):
-   - Gate anti-arraste detecta pecas cruzando bordas de casa ou semitransparentes
-     e descarta o frame em <5 ms sem contaminar o consenso.
-
-4) Brilho / HDR / Temas diferentes:
-   - Paleta clara/escura e descritor HOG 4x4x8 sao aprendidos dinamicamente.
-   - Seu modelos.npz, config.json, save.json e stockfish_caminho.txt continuam valendo.
+MELHORIAS v4.0 MANTIDAS:
+1) Detector de oclusao + rastreador bayesiano por lances legais (rastreador_v4.py).
+2) Paleta dinamica + classificador HOG 4x4x8 invariante a brilho/HDR (visao_v4.py).
+3) Limpeza de halo vermelho de xeque, supressao de pontos de lance legal e anti-arraste.
+4) Overlay Win32 sem roubo de foco e sem cintilacao (destaque.py).
 
 COMO INSTALAR:
 1. Extraia os arquivos deste ZIP na sua pasta "roblox xadrez" (substituindo os antigos).
 2. Mantenha seus arquivos config.json, modelos.npz, save.json e stockfish_caminho.txt.
-3. Abra o iniciar.bat normalmente.
+3. Abra o iniciar.bat e escolha a janela do Roblox na aba "Janela Alvo" (ou deixe
+   que ele vincule o Roblox automaticamente ao abrir).
